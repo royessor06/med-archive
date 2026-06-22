@@ -15,6 +15,7 @@ class Service extends Model
         'user_id',
         'etablissement_id',
         'nom',
+        'specialite_id',
         'description',
         'est_actif',
         'tarif_patient_simple',

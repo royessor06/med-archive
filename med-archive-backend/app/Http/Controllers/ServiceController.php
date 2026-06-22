@@ -4,6 +4,12 @@ namespace App\Http\Controllers;
 
 use App\Models\Service;
 use App\Models\Patient;
+use App\Models\User;
+use App\Models\Role;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 
@@ -124,6 +130,7 @@ class ServiceController extends Controller
             'nom' => 'sometimes|string|max:255',
             'description' => 'nullable|string',
             'est_actif' => 'boolean',
+            'specialite_id' => 'sometimes|exists:specialites,id',
             'tarif_patient_simple' => 'nullable|numeric|min:0',
             'tarif_patient_assure' => 'nullable|numeric|min:0',
         ]);
@@ -148,6 +155,9 @@ class ServiceController extends Controller
             'est_actif' => 'boolean',
             'tarif_patient_simple' => 'nullable|numeric|min:0',
             'tarif_patient_assure' => 'nullable|numeric|min:0',
+            'specialite_id' => 'nullable|exists:specialites,id',
+            'email' => 'nullable|email|unique:users,email',
+            'password' => 'nullable|string|min:6',
         ];
 
         if ($request->user()->isAdmin()) {
@@ -160,9 +170,64 @@ class ServiceController extends Controller
             $data['etablissement_id'] = $request->user()->id;
         }
 
-        $service = Service::create($data)->load('etablissement');
+        // par défaut, un service créé est actif
+        if (!array_key_exists('est_actif', $data)) {
+            $data['est_actif'] = true;
+        }
 
-        return $this->success($service, 'Service créé avec succès', Response::HTTP_CREATED);
+        DB::beginTransaction();
+        try {
+            $createdUser = null;
+            $plainPassword = null;
+
+            if (!empty($data['email'])) {
+                // Créer un user de type Service
+                $roleService = Role::where('nom', 'Service')->first();
+                $plainPassword = $data['password'] ?? Str::password(12);
+
+                $createdUser = User::create([
+                    'name' => $data['nom'],
+                    'email' => $data['email'],
+                    'password' => Hash::make($plainPassword),
+                    'telephone' => $request->input('telephone') ?? null,
+                    'adresse' => $request->input('adresse') ?? null,
+                    'role_id' => $roleService?->id ?? null,
+                    'etablissement_id' => $data['etablissement_id'] ?? null,
+                    'statut' => 'actif',
+                    'must_change_password' => true,
+                    'temporary_password_expires_at' => now()->addDay(),
+                ]);
+            }
+
+            $serviceData = $data;
+            if ($createdUser) {
+                $serviceData['user_id'] = $createdUser->id;
+            }
+
+            $service = Service::create($serviceData)->load('etablissement');
+
+            DB::commit();
+
+            // Envoyer l'email avec les identifiants si nécessaire
+            if ($createdUser && $plainPassword) {
+                try {
+                    Mail::raw(
+                        "Bonjour {$createdUser->name},\n\nVotre compte service MedArchive a ete cree.\nEmail: {$createdUser->email}\nMot de passe temporaire: {$plainPassword}\n\nVous devrez modifier ce mot de passe lors de votre premiere connexion.",
+                        function ($message) use ($createdUser) {
+                            $message->to($createdUser->email)
+                                ->subject('Vos identifiants service MedArchive');
+                        }
+                    );
+                } catch (\Throwable $mailException) {
+                    // ne pas bloquer la création si l'email échoue
+                }
+            }
+
+            return $this->success($service, 'Service créé avec succès', Response::HTTP_CREATED);
+        } catch (\Exception $e) {
+            DB::rollBack();
+            return $this->error('Erreur lors de la création: ' . $e->getMessage(), Response::HTTP_INTERNAL_SERVER_ERROR);
+        }
     }
 
     public function show(Request $request, $id)
@@ -196,6 +261,7 @@ class ServiceController extends Controller
             'nom' => 'sometimes|string|max:255',
             'description' => 'nullable|string',
             'est_actif' => 'boolean',
+            'specialite_id' => 'sometimes|exists:specialites,id',
             'tarif_patient_simple' => 'nullable|numeric|min:0',
             'tarif_patient_assure' => 'nullable|numeric|min:0',
         ]);
